@@ -14,6 +14,13 @@ DEBUT, FIN = date(2027, 1, 1), date(2027, 1, 30)
 HEURES = ["08:30", "10:00", "12:00", "13:30", "15:30", "17:00", "18:30", "20:00", "21:30", "23:00"]
 ETAT = Path("deja_poste.json")
 ATTENTE = float(os.environ.get("ATTENTE", "10"))
+PAUSE = float(os.environ.get("PAUSE", "1200"))  # 20 min entre deux réels en cas de rattrapage
+MAX_PAR_PASSAGE, MAX_ESSAIS = 3, 3
+
+
+class Echec(Exception):
+    pass
+
 
 ACCROCHES = [
     "Et toi, tu lui écrirais quoi ? 💌🚚", "Un petit mot livré en camion, ça change tout 🥹",
@@ -51,7 +58,9 @@ def http(url, data=None):
         with urllib.request.urlopen(urllib.request.Request(url, corps), timeout=90) as r:
             return r.read()
     except urllib.error.HTTPError as e:
-        sys.exit(f"Erreur {e.code} : {e.read().decode(errors='replace')[:500]}")
+        raise Echec(f"Erreur {e.code} : {e.read().decode(errors='replace')[:500]}")
+    except OSError as e:
+        raise Echec(f"Connexion impossible : {e}")
 
 
 def ig(chemin, post=False, **p):
@@ -77,74 +86,118 @@ def git(*a):
 
 def sauver(message):
     git("add", "-A")
-    git("commit", "-m", message)
-    git("push")
+    if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode:
+        git("commit", "-m", message)
+        git("pull", "--rebase")
+        git("push")
 
 
-def main():
-    test = os.environ.get("TEST") == "true"
-    maintenant = datetime.now(ZoneInfo("Europe/Paris"))
+def paris():
     if os.environ.get("FAUX_MAINTENANT"):
-        maintenant = datetime.fromisoformat(os.environ["FAUX_MAINTENANT"])
-    jour, heure = maintenant.date(), maintenant.strftime("%H:%M")
-    etat = json.loads(ETAT.read_text())
-    if not test:
-        if not json.loads(Path("reglages.json").read_text())["automatique"]:
-            return print("Mode automatique éteint.")
-        if not DEBUT <= jour <= FIN:
-            return print("En dehors de la période prévue.")
-        # Un seul réel par passage : si GitHub a du retard, on rattrape sans tout poster d'un coup.
-        dus = [i for i, h in enumerate(HEURES) if h <= heure and f"{jour} {h}" not in etat]
-        if not dus:
-            return print("Rien à poster maintenant.")
-        creneau = dus[0]
-        cle = f"{jour} {HEURES[creneau]}"
-    else:
-        # Le test utilise la 2e vidéo du 1er janvier, qui n'a pas encore été postée.
-        cle, creneau, jour = "test", 1, date(2027, 1, 1)
-        if cle in etat:
-            return print("Le test a déjà été publié.")
+        return datetime.fromisoformat(os.environ["FAUX_MAINTENANT"])
+    return datetime.now(ZoneInfo("Europe/Paris"))
 
-    if not CLE:
-        sys.exit("La clé IG_TOKEN manque dans les secrets GitHub.")
-    moi = ig(COMPTE_ID, fields="username")
-    if moi["username"] != COMPTE:
-        sys.exit(f"Mauvais compte Instagram : {moi['username']}. Rien n'est publié.")
+
+def ecrire(etat):
+    ETAT.write_text(json.dumps(etat, indent=1))
+
+
+def telecharger(video):
+    fichier = Path("media") / f"{video}.mp4"
+    if fichier.exists():
+        return False
+    contenu = http(f"{DRIVE}?id={video}&export=download&confirm=t")
+    if contenu[4:8] != b"ftyp":
+        raise Echec("Vidéo illisible : le dossier Drive est-il bien partagé par lien ?")
+    fichier.parent.mkdir(exist_ok=True)
+    fichier.write_bytes(contenu)
+    return True
+
+
+def preparer():
+    """Copie toutes les vidéos d'avance, pour ne plus dépendre du Drive."""
+    rates = []
+    for video in Path("videos.txt").read_text().split():
+        try:
+            telecharger(video)
+        except Echec as e:
+            rates.append(f"{video} : {e}")
+    sauver("Vidéos préparées")
+    if rates:
+        sys.exit("\n".join(rates))
+    print("Toutes les vidéos sont prêtes.")
+
+
+def publier(jour, creneau):
     video, legende = choix(jour, creneau)
-
     recents = ig(f"{COMPTE_ID}/media", fields="caption,permalink", limit=30)["data"]
     deja = next((m for m in recents if (m.get("caption") or "").strip() == legende), None)
     if deja:
-        etat[cle] = {"video": video, "lien": deja.get("permalink")}
-        ETAT.write_text(json.dumps(etat, indent=1))
-        sauver(f"Déjà en ligne : {cle}")
-        return print("Ce réel est déjà en ligne, je ne le remets pas.")
-
-    fichier = Path("media") / f"{video}.mp4"
-    if not fichier.exists():
-        contenu = http(f"{DRIVE}?id={video}&export=download&confirm=t")
-        if contenu[4:8] != b"ftyp":
-            sys.exit("Vidéo illisible : le dossier Drive est-il bien partagé par lien ?")
-        fichier.parent.mkdir(exist_ok=True)
-        fichier.write_bytes(contenu)
+        return {"video": video, "lien": deja.get("permalink")}
+    if telecharger(video):
         sauver(f"Vidéo {video}")
     url = f"{RAW}/{os.environ['GITHUB_REPOSITORY']}/{os.environ.get('GITHUB_REF_NAME', 'main')}/media/{video}.mp4"
-
     boite = ig(f"{COMPTE_ID}/media", post=True, media_type="REELS", video_url=url, caption=legende)["id"]
     for _ in range(40):
         statut = ig(boite, fields="status_code,status")
         if statut["status_code"] == "FINISHED":
             break
         if statut["status_code"] in ("ERROR", "EXPIRED"):
-            sys.exit(f"Instagram refuse la vidéo {video} : {statut.get('status')}")
+            raise Echec(f"Instagram refuse la vidéo {video} : {statut.get('status')}")
         time.sleep(ATTENTE)
     else:
-        sys.exit("Instagram met trop de temps à préparer la vidéo.")
-    media = ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]
-    etat[cle] = {"video": video, "id": media}
-    ETAT.write_text(json.dumps(etat, indent=1))
-    sauver(f"Réel publié : {cle}")
-    print(f"Réel publié ({cle}).")
+        raise Echec("Instagram met trop de temps à préparer la vidéo.")
+    return {"video": video, "id": ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]}
+
+
+def main():
+    if os.environ.get("MODE") == "preparer":
+        return preparer()
+    if not json.loads(Path("reglages.json").read_text())["automatique"]:
+        return print("Mode automatique éteint.")
+    if not CLE:
+        sys.exit("La clé IG_TOKEN manque dans les secrets GitHub.")
+    erreurs, publies = [], 0
+    while publies < MAX_PAR_PASSAGE:
+        jour, heure = paris().date(), paris().strftime("%H:%M")
+        if not DEBUT <= jour <= FIN:
+            print("En dehors de la période prévue.")
+            break
+        etat = json.loads(ETAT.read_text())
+        dus = [i for i, h in enumerate(HEURES) if h <= heure and f"{jour} {h}" not in etat]
+        if not dus:
+            print("Rien à poster maintenant.")
+            break
+        if publies:
+            time.sleep(PAUSE)
+        creneau = dus[0]
+        cle = f"{jour} {HEURES[creneau]}"
+        try:
+            compte = ig(COMPTE_ID, fields="username")["username"]
+        except Echec as e:
+            sys.exit(f"Connexion à Instagram impossible, rien n'est publié. {e}")
+        if compte != COMPTE:
+            sys.exit(f"Mauvais compte Instagram : {compte}. Rien n'est publié.")
+        try:
+            etat[cle] = publier(jour, creneau)
+        except Echec as e:
+            # Après 3 essais ratés, on saute ce réel pour ne pas bloquer les suivants.
+            essais = etat.setdefault("essais", {})
+            essais[cle] = essais.get(cle, 0) + 1
+            if essais[cle] >= MAX_ESSAIS:
+                etat[cle] = {"echec": str(e)}
+            ecrire(etat)
+            sauver(f"Échec {essais[cle]}/{MAX_ESSAIS} : {cle}")
+            erreurs.append(f"{cle} : {e}")
+            if essais[cle] < MAX_ESSAIS:
+                break
+            continue
+        ecrire(etat)
+        sauver(f"Réel publié : {cle}")
+        print(f"Réel publié ({cle}).")
+        publies += 1
+    if erreurs:
+        sys.exit("\n".join(erreurs))
 
 
 if __name__ == "__main__":
