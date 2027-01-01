@@ -46,8 +46,9 @@ APPELS = [
     "Tague ton couple préféré.", "Envoie-la à ton copain, il comprendra.",
     "Partage-la à ta copine, regarde sa réaction.", "Dis-nous en commentaire qui le recevrait.",
 ]
-OFFRES = ["Offre Saint-Valentin : lien en bio 👆", "Livraison offerte en France, lien en bio 👆",
-          "Ton mini camion t'attend : lien en bio 👆"]
+OFFRES = ["Le mini camion est dans ma bio 👆 Livraison offerte en France 🇫🇷",
+          "Le mini camion est dans ma bio 👆 Offre spéciale Saint-Valentin 💘",
+          "Ton mini camion t'attend dans ma bio 👆🚚"]
 TAGS = ["#minicamion #cadeaucouple #saintvalentin", "#minicamion #couple #ideecadeau",
         "#minicamionrc #amour #saintvalentin"]
 
@@ -120,9 +121,10 @@ def preparer():
     Path("media").mkdir(exist_ok=True)
     for lot in Path("lots.txt").read_text().split() if Path("lots.txt").exists() else []:
         try:
-            paquet = zipfile.ZipFile(io.BytesIO(http(f"{DRIVE}?id={lot}&export=download&confirm=t")))
+            adresse = lot if lot.startswith("http") else f"{DRIVE}?id={lot}&export=download&confirm=t"
+            paquet = zipfile.ZipFile(io.BytesIO(http(adresse)))
             for nom in paquet.namelist():
-                if re.fullmatch(r"mix-\d{3}\.mp4", nom):
+                if re.fullmatch(r"(mix|ia)-\d{3}\.mp4", nom):
                     (Path("media") / nom).write_bytes(paquet.read(nom))
         except (Echec, zipfile.BadZipFile) as e:
             rates.append(f"Lot {lot} : {e}")
@@ -146,7 +148,9 @@ def publier(jour, creneau):
     if telecharger(video):
         sauver(f"Vidéo {video}")
     url = f"{RAW}/{os.environ['GITHUB_REPOSITORY']}/{os.environ.get('GITHUB_REF_NAME', 'main')}/media/{video}.mp4"
-    boite = ig(f"{COMPTE_ID}/media", post=True, media_type="REELS", video_url=url, caption=legende)["id"]
+    # Les vidéos créées par IA (ia-...) portent l'étiquette IA demandée par Instagram.
+    ia = {"is_ai_generated": "true"} if video.startswith("ia-") else {}
+    boite = ig(f"{COMPTE_ID}/media", post=True, media_type="REELS", video_url=url, caption=legende, **ia)["id"]
     for _ in range(40):
         statut = ig(boite, fields="status_code,status")
         if statut["status_code"] == "FINISHED":
