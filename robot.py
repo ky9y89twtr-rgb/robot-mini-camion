@@ -1,5 +1,5 @@
 """Robot Mini Camion : publie les réels du Drive sur Instagram. Aucune dépendance."""
-import json, os, random, subprocess, sys, time, urllib.parse, urllib.request
+import io, json, os, random, re, subprocess, sys, time, urllib.parse, urllib.request, zipfile
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -117,6 +117,15 @@ def telecharger(video):
 def preparer():
     """Copie toutes les vidéos d'avance, pour ne plus dépendre du Drive."""
     rates = []
+    Path("media").mkdir(exist_ok=True)
+    for lot in Path("lots.txt").read_text().split() if Path("lots.txt").exists() else []:
+        try:
+            paquet = zipfile.ZipFile(io.BytesIO(http(f"{DRIVE}?id={lot}&export=download&confirm=t")))
+            for nom in paquet.namelist():
+                if re.fullmatch(r"mix-\d{3}\.mp4", nom):
+                    (Path("media") / nom).write_bytes(paquet.read(nom))
+        except (Echec, zipfile.BadZipFile) as e:
+            rates.append(f"Lot {lot} : {e}")
     for video in Path("videos.txt").read_text().split():
         try:
             telecharger(video)
