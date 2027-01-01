@@ -1,4 +1,4 @@
-"""Robot Mini Camion : publie les réels du Drive sur Instagram. Aucune dépendance."""
+"""Robot Mini Camion : publie les réels et les stories sur Instagram. Aucune dépendance."""
 import io, json, os, random, re, subprocess, sys, time, urllib.parse, urllib.request, zipfile
 from datetime import date, datetime
 from pathlib import Path
@@ -12,6 +12,7 @@ RAW = os.environ.get("RAW_BASE", "https://raw.githubusercontent.com")
 COMPTE, COMPTE_ID = "minicamionrcfrance", "17841448707720271"
 DEBUT, FIN = date(2027, 1, 1), date(2027, 1, 30)
 HEURES = ["08:30", "10:00", "12:00", "13:30", "15:30", "17:00", "18:30", "20:00", "21:30", "23:00"]
+HEURE_STORY = "19:00"  # la story du jour
 ETAT = Path("deja_poste.json")
 ATTENTE = float(os.environ.get("ATTENTE", "10"))
 PAUSE = float(os.environ.get("PAUSE", "1800"))  # 30 min minimum entre deux réels
@@ -124,7 +125,7 @@ def preparer():
             adresse = lot if lot.startswith("http") else f"{DRIVE}?id={lot}&export=download&confirm=t"
             paquet = zipfile.ZipFile(io.BytesIO(http(adresse)))
             for nom in paquet.namelist():
-                if re.fullmatch(r"(mix|ia)-\d{3}\.mp4", nom):
+                if re.fullmatch(r"(mix|ia)-\d{3}\.mp4|story-[a-z0-9-]+\.jpg", nom):
                     (Path("media") / nom).write_bytes(paquet.read(nom))
         except (Echec, zipfile.BadZipFile) as e:
             rates.append(f"Lot {lot} : {e}")
@@ -139,22 +140,55 @@ def preparer():
     print("Toutes les vidéos sont prêtes.")
 
 
-def stories():
-    """Publie une seule fois chaque image de stories.txt, dans l'ordre (une adresse par ligne)."""
-    etat = json.loads(ETAT.read_text())
-    faites = etat.setdefault("stories", {})
+def story(nom):
+    """Publie une image du dossier media en story."""
+    url = f"{RAW}/{os.environ['GITHUB_REPOSITORY']}/{os.environ.get('GITHUB_REF_NAME', 'main')}/media/{nom}.jpg"
+    # Les décors sont créés par IA : on le déclare à Instagram.
+    boite = ig(f"{COMPTE_ID}/media", post=True, media_type="STORIES", image_url=url, is_ai_generated="true")["id"]
+    attendre(boite, f"la story {nom}")
+    return ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]
+
+
+def bon_compte():
     if ig(COMPTE_ID, fields="username")["username"] != COMPTE:
         sys.exit("Mauvais compte Instagram. Rien n'est publié.")
-    for adresse in Path("stories.txt").read_text().split():
-        if adresse in faites:
+
+
+def stories():
+    """Publie une seule fois chaque image de stories.txt, dans l'ordre (pour les stories à la une)."""
+    etat = json.loads(ETAT.read_text())
+    faites = etat.setdefault("stories", {})
+    bon_compte()
+    for nom in Path("stories.txt").read_text().split():
+        if nom in faites:
             continue
-        # Les décors sont créés par IA : on le déclare à Instagram.
-        boite = ig(f"{COMPTE_ID}/media", post=True, media_type="STORIES", image_url=adresse, is_ai_generated="true")["id"]
-        attendre(boite, adresse)
-        faites[adresse] = ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]
+        faites[nom] = story(nom)
         ecrire(etat)
-        sauver(f"Story publiée ({len(faites)})")
-        print("Story publiée :", adresse, flush=True)
+        sauver(f"Story publiée : {nom}")
+        print("Story publiée :", nom, flush=True)
+
+
+def story_du_jour():
+    """Une story par jour : media/story-jour-JJ.jpg. Un échec ne bloque jamais les réels."""
+    jour, heure = paris().date(), paris().strftime("%H:%M")
+    nom, cle = f"story-jour-{jour:%d}", f"{jour} story"
+    etat = json.loads(ETAT.read_text())
+    if not DEBUT <= jour <= FIN or heure < HEURE_STORY or cle in etat or not (Path("media") / f"{nom}.jpg").exists():
+        return None
+    bon_compte()
+    erreur = None
+    try:
+        etat[cle] = {"image": nom, "id": story(nom)}
+    except Echec as e:
+        erreur = f"{cle} : {e}"
+        essais = etat.setdefault("essais", {})
+        essais[cle] = essais.get(cle, 0) + 1
+        if essais[cle] >= MAX_ESSAIS:
+            etat[cle] = {"echec": str(e)}
+    ecrire(etat)
+    sauver(erreur and f"Échec story : {cle}" or f"Story du jour publiée : {cle}")
+    print(erreur or f"Story du jour publiée ({cle}).", flush=True)
+    return erreur
 
 
 def attendre(boite, nom):
@@ -197,6 +231,12 @@ def main():
     if not CLE:
         sys.exit("La clé IG_TOKEN manque dans les secrets GitHub.")
     erreurs, publies = [], 0
+    try:
+        rate = story_du_jour()
+        if rate:
+            erreurs.append(rate)
+    except Echec as e:
+        erreurs.append(f"Story du jour : {e}")
     while publies < MAX_PAR_PASSAGE:
         jour, heure = paris().date(), paris().strftime("%H:%M")
         if not DEBUT <= jour <= FIN:
