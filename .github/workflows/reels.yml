@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "normal = poster ce qui est dû, preparer = copier les vidéos"
+        description: "normal = poster ce qui est dû, preparer = copier les vidéos, stories = publier les stories"
         type: choice
-        options: [normal, preparer]
+        options: [normal, preparer, stories]
         default: normal
 permissions:
   contents: write
