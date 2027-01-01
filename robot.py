@@ -139,6 +139,35 @@ def preparer():
     print("Toutes les vidéos sont prêtes.")
 
 
+def stories():
+    """Publie une seule fois chaque image de stories.txt, dans l'ordre (une adresse par ligne)."""
+    etat = json.loads(ETAT.read_text())
+    faites = etat.setdefault("stories", {})
+    if ig(COMPTE_ID, fields="username")["username"] != COMPTE:
+        sys.exit("Mauvais compte Instagram. Rien n'est publié.")
+    for adresse in Path("stories.txt").read_text().split():
+        if adresse in faites:
+            continue
+        # Les décors sont créés par IA : on le déclare à Instagram.
+        boite = ig(f"{COMPTE_ID}/media", post=True, media_type="STORIES", image_url=adresse, is_ai_generated="true")["id"]
+        attendre(boite, adresse)
+        faites[adresse] = ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]
+        ecrire(etat)
+        sauver(f"Story publiée ({len(faites)})")
+        print("Story publiée :", adresse, flush=True)
+
+
+def attendre(boite, nom):
+    for _ in range(40):
+        statut = ig(boite, fields="status_code,status")
+        if statut["status_code"] == "FINISHED":
+            return
+        if statut["status_code"] in ("ERROR", "EXPIRED"):
+            raise Echec(f"Instagram refuse {nom} : {statut.get('status')}")
+        time.sleep(ATTENTE)
+    raise Echec(f"Instagram met trop de temps à préparer {nom}.")
+
+
 def publier(jour, creneau):
     video, legende = choix(jour, creneau)
     recents = ig(f"{COMPTE_ID}/media", fields="caption,permalink", limit=30)["data"]
@@ -151,21 +180,18 @@ def publier(jour, creneau):
     # Les vidéos créées par IA (ia-...) portent l'étiquette IA demandée par Instagram.
     ia = {"is_ai_generated": "true"} if video.startswith("ia-") else {}
     boite = ig(f"{COMPTE_ID}/media", post=True, media_type="REELS", video_url=url, caption=legende, **ia)["id"]
-    for _ in range(40):
-        statut = ig(boite, fields="status_code,status")
-        if statut["status_code"] == "FINISHED":
-            break
-        if statut["status_code"] in ("ERROR", "EXPIRED"):
-            raise Echec(f"Instagram refuse la vidéo {video} : {statut.get('status')}")
-        time.sleep(ATTENTE)
-    else:
-        raise Echec("Instagram met trop de temps à préparer la vidéo.")
+    attendre(boite, f"la vidéo {video}")
     return {"video": video, "id": ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]}
 
 
 def main():
     if os.environ.get("MODE") == "preparer":
         return preparer()
+    if os.environ.get("MODE") == "stories":
+        try:
+            return stories()
+        except Echec as e:
+            sys.exit(str(e))
     if not json.loads(Path("reglages.json").read_text())["automatique"]:
         return print("Mode automatique éteint.")
     if not CLE:
