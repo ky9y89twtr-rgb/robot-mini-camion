@@ -4,10 +4,12 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-IG = os.environ.get("IG_BASE", "https://graph.instagram.com/v23.0")
+CLE = os.environ.get("IG_TOKEN", "").strip()
+# Les clés qui commencent par IG passent par Instagram, les autres par Facebook.
+IG = os.environ.get("IG_BASE") or ("https://graph.instagram.com/v23.0" if CLE.startswith("IG") else "https://graph.facebook.com/v23.0")
 DRIVE = os.environ.get("DRIVE_BASE", "https://drive.usercontent.google.com/download")
 RAW = os.environ.get("RAW_BASE", "https://raw.githubusercontent.com")
-COMPTE = "minicamionrcfrance"
+COMPTE, COMPTE_ID = "minicamionrcfrance", "17841448707720271"
 DEBUT, FIN = date(2027, 1, 2), date(2027, 1, 30)
 HEURES = ["08:30", "10:00", "12:00", "13:30", "15:30", "17:00", "18:30", "20:00", "21:30", "23:00"]
 ETAT = Path("deja_poste.json")
@@ -53,7 +55,7 @@ def http(url, data=None):
 
 
 def ig(chemin, post=False, **p):
-    p["access_token"] = os.environ["IG_TOKEN"]
+    p["access_token"] = CLE
     url = f"{IG}/{chemin}"
     return json.loads(http(url, p) if post else http(f"{url}?{urllib.parse.urlencode(p)}"))
 
@@ -103,12 +105,14 @@ def main():
         if cle in etat:
             return print("Le test a déjà été publié.")
 
-    moi = ig("me", fields="user_id,username")
+    if not CLE:
+        sys.exit("La clé IG_TOKEN manque dans les secrets GitHub.")
+    moi = ig(COMPTE_ID, fields="username")
     if moi["username"] != COMPTE:
         sys.exit(f"Mauvais compte Instagram : {moi['username']}. Rien n'est publié.")
     video, legende = choix(jour, creneau)
 
-    recents = ig(f"{moi['user_id']}/media", fields="caption,permalink", limit=30)["data"]
+    recents = ig(f"{COMPTE_ID}/media", fields="caption,permalink", limit=30)["data"]
     deja = next((m for m in recents if (m.get("caption") or "").strip() == legende), None)
     if deja:
         etat[cle] = {"video": video, "lien": deja.get("permalink")}
@@ -126,7 +130,7 @@ def main():
         sauver(f"Vidéo {video}")
     url = f"{RAW}/{os.environ['GITHUB_REPOSITORY']}/{os.environ.get('GITHUB_REF_NAME', 'main')}/media/{video}.mp4"
 
-    boite = ig(f"{moi['user_id']}/media", post=True, media_type="REELS", video_url=url, caption=legende)["id"]
+    boite = ig(f"{COMPTE_ID}/media", post=True, media_type="REELS", video_url=url, caption=legende)["id"]
     for _ in range(40):
         statut = ig(boite, fields="status_code,status")
         if statut["status_code"] == "FINISHED":
@@ -136,7 +140,7 @@ def main():
         time.sleep(ATTENTE)
     else:
         sys.exit("Instagram met trop de temps à préparer la vidéo.")
-    media = ig(f"{moi['user_id']}/media_publish", post=True, creation_id=boite)["id"]
+    media = ig(f"{COMPTE_ID}/media_publish", post=True, creation_id=boite)["id"]
     etat[cle] = {"video": video, "id": media}
     ETAT.write_text(json.dumps(etat, indent=1))
     sauver(f"Réel publié : {cle}")
