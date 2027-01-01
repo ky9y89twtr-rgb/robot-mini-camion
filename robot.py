@@ -14,7 +14,7 @@ DEBUT, FIN = date(2027, 1, 1), date(2027, 1, 30)
 HEURES = ["08:30", "10:00", "12:00", "13:30", "15:30", "17:00", "18:30", "20:00", "21:30", "23:00"]
 ETAT = Path("deja_poste.json")
 ATTENTE = float(os.environ.get("ATTENTE", "10"))
-PAUSE = float(os.environ.get("PAUSE", "1200"))  # 20 min entre deux réels en cas de rattrapage
+PAUSE = float(os.environ.get("PAUSE", "1800"))  # 30 min minimum entre deux réels
 MAX_PAR_PASSAGE, MAX_ESSAIS = 3, 3
 
 
@@ -168,16 +168,22 @@ def main():
         if not dus:
             print("Rien à poster maintenant.")
             break
-        if publies:
-            time.sleep(PAUSE)
         creneau = dus[0]
         cle = f"{jour} {HEURES[creneau]}"
         try:
             compte = ig(COMPTE_ID, fields="username")["username"]
+            dernier = ig(f"{COMPTE_ID}/media", fields="timestamp", limit=1)["data"]
         except Echec as e:
             sys.exit(f"Connexion à Instagram impossible, rien n'est publié. {e}")
         if compte != COMPTE:
             sys.exit(f"Mauvais compte Instagram : {compte}. Rien n'est publié.")
+        if dernier:
+            ecart = time.time() - datetime.strptime(dernier[0]["timestamp"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            if ecart < PAUSE:
+                print(f"Dernier réel il y a {ecart / 60:.0f} min, j'attends.", flush=True)
+                time.sleep(PAUSE - ecart)
+                if paris().date() != jour:
+                    break
         try:
             etat[cle] = publier(jour, creneau)
         except Echec as e:
